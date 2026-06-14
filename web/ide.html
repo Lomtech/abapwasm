@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ABAP Web IDE</title>
+<style>
+  :root {
+    --bg:#0b1020; --panel:#121a30; --panel2:#0e1528; --ink:#e8edf7; --muted:#8b97b4;
+    --accent:#DBFF49; --accent-ink:#1a2200; --ok:#b6f0c0; --err:#ff8d8d; --border:#243154;
+  }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--ink); font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; display:flex; flex-direction:column; }
+  header { padding:10px 16px; border-bottom:1px solid var(--border); display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
+  header h1 { font-size:14px; margin:0; font-weight:700; }
+  header .sub { color:var(--muted); font-size:11px; }
+  header a { color:var(--muted); font-size:11px; }
+  header .badge { margin-left:auto; color:var(--muted); font-size:11px; }
+  .toolbar { padding:8px 16px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  button { font:inherit; cursor:pointer; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--ink); padding:6px 11px; }
+  button:hover { border-color:var(--accent); }
+  button.run { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); font-weight:700; }
+  .tabs { display:flex; gap:4px; margin-left:auto; }
+  .tabs button.active { border-color:var(--accent); color:var(--accent); }
+  main { flex:1; display:grid; grid-template-columns:180px 1fr 1fr; gap:1px; background:var(--border); min-height:0; }
+  .pane { background:var(--panel2); display:flex; flex-direction:column; min-height:0; }
+  .pane .label { padding:7px 12px; color:var(--muted); font-size:10px; letter-spacing:.08em; text-transform:uppercase; border-bottom:1px solid var(--border); display:flex; align-items:center; }
+  .pane .label button { margin-left:auto; padding:2px 7px; font-size:11px; }
+  #files { overflow:auto; flex:1; }
+  .file { padding:6px 12px; cursor:pointer; display:flex; align-items:center; gap:6px; color:var(--muted); }
+  .file:hover { background:var(--panel); }
+  .file.active { color:var(--ink); background:var(--panel); border-left:2px solid var(--accent); }
+  .file.haserr::after { content:'●'; color:var(--err); font-size:9px; margin-left:auto; }
+  .file .del { margin-left:auto; opacity:0; color:var(--muted); }
+  .file:hover .del { opacity:.7; }
+  #editor { flex:1; min-height:0; }
+  #output { flex:1; margin:0; padding:12px; overflow:auto; white-space:pre-wrap; color:var(--ok); font:inherit; }
+  #output.error { color:var(--err); }
+  #wat { flex:1; margin:0; padding:12px; overflow:auto; white-space:pre; color:var(--muted); font:inherit; display:none; }
+  .status { padding:5px 16px; border-top:1px solid var(--border); color:var(--muted); font-size:11px; display:flex; gap:14px; }
+  .status #diag { max-width:60%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .status #diag.ok { color:var(--ok); }
+  .status #diag.err { color:var(--err); }
+  .spacer { flex:1; }
+  #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); }
+</style>
+</head>
+<body>
+  <header>
+    <h1>ABAP Web IDE</h1>
+    <span class="sub">Monaco + WASM-Compiler im Browser — Live-Fehler, Hover, Completion, Format, Run.</span>
+    <a href="index.html">↗ Playground</a>
+    <a href="app.html">↗ App-Builder</a>
+    <span class="badge" id="badge">lädt…</span>
+  </header>
+  <div class="toolbar">
+    <button class="run" id="runBtn" title="⌘/Ctrl+Enter">▶ Ausführen</button>
+    <button id="fmtBtn" title="⇧⌥F">Format</button>
+    <div class="tabs">
+      <button id="tabResult" class="active">Ergebnis</button>
+      <button id="tabWat">WAT</button>
+    </div>
+  </div>
+  <main>
+    <section class="pane">
+      <div class="label">Dateien <button id="addFile">+ neu</button></div>
+      <div id="files"></div>
+    </section>
+    <section class="pane">
+      <div class="label" id="editorLabel">—</div>
+      <div id="editor"></div>
+    </section>
+    <section class="pane">
+      <div class="label" id="outLabel">Ausgabe</div>
+      <pre id="output">Noch nicht ausgeführt.</pre>
+      <pre id="wat"></pre>
+    </section>
+  </main>
+  <div class="status">
+    <span id="diag">—</span>
+    <span class="spacer"></span>
+    <span id="statTiming">—</span>
+    <span id="statSize">—</span>
+  </div>
+  <div id="loading">Monaco-Editor wird geladen…</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+// ---------- Language metadata (mirrors the compiler / LSP) ----------
+const KEYWORDS = ['DATA','TYPES','TYPE','BEGIN','END','OF','IF','ELSEIF','ELSE','ENDIF','CASE','WHEN','ENDCASE','DO','TIMES','ENDDO','WHILE','ENDWHILE','FORM','ENDFORM','PERFORM','USING','CHANGING','TABLE','APPEND','TO','LOOP','AT','INTO','ENDLOOP','READ','INDEX','DESCRIBE','LINES','CLEAR','TRY','CATCH','ENDTRY','RAISE','EXCEPTION','WRITE','AND','OR','INCLUDE'];
+const BUILTINS = [
+  { name:'strlen', doc:'strlen( s ) → i — Länge eines Strings (Zeichen).' },
+  { name:'to_upper', doc:'to_upper( s ) → string — Großbuchstaben.' },
+  { name:'to_lower', doc:'to_lower( s ) → string — Kleinbuchstaben.' },
+  { name:'substring', doc:'substring( s, off, len ) → string — Teilstring ab off (0-basiert).' },
+  { name:'abs', doc:'abs( i ) → i — Betrag.' },
+];
+const KW_DOC = {
+  DATA:'Variablendeklaration — DATA name TYPE i | string | TABLE OF … | <struct>.',
+  TYPES:'Strukturtyp — TYPES BEGIN OF t. … END OF t.', IF:'Verzweigung — IF cond. … ENDIF.',
+  CASE:'Fallunterscheidung — CASE x. WHEN v. … ENDCASE.', DO:'Zählschleife — DO n TIMES. … ENDDO.',
+  WHILE:'Bedingte Schleife — WHILE cond. … ENDWHILE.', FORM:'Unterprogramm — FORM … ENDFORM.',
+  PERFORM:'Ruft ein FORM — PERFORM name USING … CHANGING ….', APPEND:'APPEND v TO itab.',
+  LOOP:'LOOP AT itab INTO wa. … ENDLOOP. (sy-tabix).', READ:'READ TABLE itab INDEX n INTO wa. (sy-subrc).',
+  DESCRIBE:'DESCRIBE TABLE itab LINES n.', CLEAR:'Setzt Variable/Tabelle/Struktur zurück.',
+  TRY:'Ausnahmebehandlung — TRY. … CATCH cx. … ENDTRY.', RAISE:'Löst eine Ausnahme aus.',
+  WRITE:'Ausgabe — WRITE <int|string>.', INCLUDE:'Bindet eine Datei ein — INCLUDE name. (eigene Zeile).',
+  USING:'Eingabeparameter (Wert).', CHANGING:'Ein-/Ausgabeparameter.',
+};
+
+const SEED = {
+  main:
+`INCLUDE lib.
+
+TYPES BEGIN OF ty_person.
+  name  TYPE string.
+  alter TYPE i.
+END OF ty_person.
+
+DATA leute TYPE TABLE OF ty_person.
+DATA person TYPE ty_person.
+DATA gruss TYPE string.
+
+person-name = 'Lom'.  person-alter = 32.
+APPEND person TO leute.
+person-name = 'Sara'. person-alter = 41.
+APPEND person TO leute.
+
+LOOP AT leute INTO person.
+  PERFORM begruessen USING person-name CHANGING gruss.
+  WRITE gruss.
+  WRITE person-alter.
+ENDLOOP.`,
+  lib:
+`FORM begruessen USING nm TYPE string CHANGING out TYPE string.
+  out = 'Hallo, ' && to_upper( nm ) && '!'.
+ENDFORM.`,
+};
+
+// ---------- Compiler (the wasm module we built) ----------
+let compiler = null;
+async function loadCompiler() {
+  const bytes = await (await fetch('abapc.wasm')).arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  compiler = instance.exports;
+  $('badge').textContent = 'Compiler bereit · ' + (bytes.byteLength/1024|0) + ' KB';
+}
+function callExport(fn, source) {
+  const sb = enc.encode(source);
+  const p = compiler.abap_alloc(sb.length);
+  new Uint8Array(compiler.memory.buffer, p, sb.length).set(sb);
+  const r = compiler[fn](p, sb.length);
+  const v = new DataView(compiler.memory.buffer);
+  const tag = v.getUint32(r, true), len = v.getUint32(r+4, true);
+  return { ok: tag === 0, bytes: new Uint8Array(compiler.memory.buffer, r+8, len).slice() };
+}
+
+// ---------- Multi-file model + INCLUDE expansion with a line-map ----------
+let files = {};         // { name: content }   (name = base, no extension)
+let active = 'main';
+const ENTRY = 'main';
+
+function expandWithMap() {
+  const merged = [], map = [], stack = [];
+  function rec(name) {
+    const src = files[name];
+    if (src === undefined) return;
+    stack.push(name);
+    src.split('\n').forEach((line, i) => {
+      const m = line.trim().match(/^INCLUDE\s+(\w+)\s*\.\s*$/i);
+      if (m) {
+        const inc = m[1].toLowerCase();
+        if (!stack.includes(inc) && files[inc] !== undefined) rec(inc);
+        else { merged.push(line); map.push({ file: name, line: i+1 }); } // unknown/cyclic: keep → compiler errors
+      } else {
+        merged.push(line); map.push({ file: name, line: i+1 });
+      }
+    });
+    stack.pop();
+  }
+  rec(ENTRY);
+  return { merged: merged.join('\n'), map };
+}
+
+// ---------- Run in a sandboxed worker (kills infinite loops) ----------
+const WORKER_SRC = `
+self.onmessage = async (e) => {
+  const out = []; let inst; const dec = new TextDecoder();
+  const imports = { env: {
+    write: v => out.push(String(v)),
+    write_str: (p,l) => { out.push(dec.decode(new Uint8Array(inst.exports.memory.buffer,p,l))); }
+  }};
+  try {
+    const { instance } = await WebAssembly.instantiate(e.data.bytes, imports);
+    inst = instance; instance.exports.main();
+    self.postMessage({ ok:true, out });
+  } catch (err) {
+    const msg = (typeof WebAssembly.Exception!=='undefined' && err instanceof WebAssembly.Exception)
+      ? 'Unbehandelte ABAP-Ausnahme (RAISE ohne TRY/CATCH)' : String((err&&err.message)||err);
+    self.postMessage({ ok:false, error: msg });
+  }
+};`;
+const workerUrl = URL.createObjectURL(new Blob([WORKER_SRC], { type:'application/javascript' }));
+function runSandboxed(bytes, ms) {
+  return new Promise((res) => {
+    const w = new Worker(workerUrl);
+    const t = setTimeout(() => { w.terminate(); res({ timedOut:true }); }, ms);
+    w.onmessage = (e) => { clearTimeout(t); w.terminate(); res(e.data); };
+    w.onerror = (e) => { clearTimeout(t); w.terminate(); res({ ok:false, error:e.message }); };
+    w.postMessage({ bytes });
+  });
+}
+
+// ---------- Monaco boot ----------
+window.MonacoEnvironment = {
+  getWorkerUrl: () => `data:text/javascript;charset=utf-8,` + encodeURIComponent(`
+    self.MonacoEnvironment = { baseUrl: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/' };
+    importScripts('https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/base/worker/workerMain.js');`),
+};
+const loaderScript = document.createElement('script');
+loaderScript.src = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js';
+loaderScript.onload = () => {
+  require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs' } });
+  require(['vs/editor/editor.main'], boot);
+};
+loaderScript.onerror = () => { $('loading').textContent = 'Monaco konnte nicht vom CDN geladen werden (Netz?).'; };
+document.head.appendChild(loaderScript);
+
+let editor, models = {}, currentTab = 'result';
+
+async function boot() {
+  // Language
+  monaco.languages.register({ id: 'abap' });
+  monaco.languages.setMonarchTokensProvider('abap', {
+    ignoreCase: true,
+    keywords: KEYWORDS,
+    builtins: BUILTINS.map(b => b.name),
+    tokenizer: { root: [
+      [/".*$/, 'comment'],
+      [/'[^']*'/, 'string'],
+      [/\bsy-\w+/, 'variable.predefined'],
+      [/\b\d+\b/, 'number'],
+      [/[a-zA-Z_]\w*/, { cases: { '@keywords':'keyword', '@builtins':'type.identifier', '@default':'identifier' } }],
+      [/&&|[=<>+\-*/().,]/, 'operator'],
+    ] },
+  });
+  monaco.languages.registerCompletionItemProvider('abap', {
+    provideCompletionItems: (model, pos) => {
+      const w = model.getWordUntilPosition(pos);
+      const range = { startLineNumber: pos.lineNumber, endLineNumber: pos.lineNumber, startColumn: w.startColumn, endColumn: w.endColumn };
+      const s = [];
+      KEYWORDS.forEach(k => s.push({ label:k, kind: monaco.languages.CompletionItemKind.Keyword, insertText:k, range }));
+      BUILTINS.forEach(b => s.push({ label:b.name, kind: monaco.languages.CompletionItemKind.Function, insertText:b.name+'(  )', detail:b.doc, range }));
+      const seen = new Set(); let m; const re = /\bDATA\s+(\w+)/gi; const text = model.getValue();
+      while ((m = re.exec(text))) if (!seen.has(m[1])) { seen.add(m[1]); s.push({ label:m[1], kind: monaco.languages.CompletionItemKind.Variable, insertText:m[1], range }); }
+      return { suggestions: s };
+    },
+  });
+  monaco.languages.registerHoverProvider('abap', {
+    provideHover: (model, pos) => {
+      const w = model.getWordAtPosition(pos); if (!w) return null;
+      const doc = KW_DOC[w.word.toUpperCase()] || (BUILTINS.find(b => b.name === w.word.toLowerCase())||{}).doc;
+      if (!doc) return null;
+      return { contents: [{ value: '**' + w.word + '** — ' + doc }] };
+    },
+  });
+  monaco.languages.registerDocumentFormattingEditProvider('abap', {
+    provideDocumentFormattingEdits: (model) => {
+      const r = callExport('abap_format', model.getValue());
+      if (!r.ok) return [];
+      return [{ range: model.getFullModelRange(), text: dec.decode(r.bytes) }];
+    },
+  });
+  monaco.editor.defineTheme('abapDark', { base:'vs-dark', inherit:true, rules:[
+    { token:'keyword', foreground:'DBFF49', fontStyle:'bold' },
+    { token:'type.identifier', foreground:'7fd3ff' },
+    { token:'variable.predefined', foreground:'ffb86c' },
+  ], colors: { 'editor.background':'#0e1528' } });
+
+  await loadCompiler();
+
+  // Files
+  files = loadFiles();
+  for (const name in files) models[name] = monaco.editor.createModel(files[name], 'abap');
+  editor = monaco.editor.create($('editor'), {
+    model: models[active], theme:'abapDark', fontSize:13, minimap:{enabled:false},
+    automaticLayout:true, scrollBeyondLastLine:false, tabSize:2,
+  });
+  editor.onDidChangeModelContent(() => { files[active] = editor.getValue(); saveFiles(); scheduleCheck(); });
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, run);
+
+  renderFiles();
+  $('loading').style.display = 'none';
+  $('editorLabel').textContent = active + '.abap';
+  scheduleCheck();
+}
+
+// ---------- Diagnostics (per-file markers via the line-map) ----------
+let checkTimer;
+function scheduleCheck() { clearTimeout(checkTimer); checkTimer = setTimeout(check, 300); }
+function check() {
+  if (!compiler) return;
+  const { merged, map } = expandWithMap();
+  const r = callExport('abap_diagnostics', merged);
+  const tsv = dec.decode(r.bytes).trim();
+  const byFile = {}; for (const n in files) byFile[n] = [];
+  let first = null, count = 0;
+  if (tsv) for (const row of tsv.split('\n')) {
+    const [ln, col, len, ...rest] = row.split('\t');
+    const msg = rest.join('\t');
+    const origin = map[(+ln) - 1]; if (!origin) continue;
+    count++;
+    if (!first) first = { file: origin.file, line: origin.line, msg };
+    (byFile[origin.file] = byFile[origin.file] || []).push({
+      severity: monaco.MarkerSeverity.Error,
+      startLineNumber: origin.line, startColumn: +col,
+      endLineNumber: origin.line, endColumn: +col + (+len),
+      message: msg,
+    });
+  }
+  for (const n in models) monaco.editor.setModelMarkers(models[n], 'abap', byFile[n] || []);
+  renderFiles(byFile);
+  const el = $('diag');
+  if (count === 0) { el.textContent = '✓ keine Fehler'; el.className = 'ok'; }
+  else {
+    el.className = 'err';
+    el.textContent = `✖ ${first.file}.abap:${first.line} — ${first.msg}` + (count>1 ? ` (+${count-1} weitere)` : '');
+  }
+}
+
+// ---------- File sidebar ----------
+function renderFiles(byFile) {
+  const box = $('files'); box.innerHTML = '';
+  Object.keys(files).forEach(name => {
+    const d = document.createElement('div');
+    d.className = 'file' + (name === active ? ' active' : '') + (byFile && byFile[name] && byFile[name].length ? ' haserr' : '');
+    d.textContent = name + '.abap';
+    d.onclick = () => switchFile(name);
+    if (name !== ENTRY) {
+      const x = document.createElement('span'); x.className = 'del'; x.textContent = '✕';
+      x.onclick = (e) => { e.stopPropagation(); deleteFile(name); };
+      d.appendChild(x);
+    }
+    box.appendChild(d);
+  });
+}
+function switchFile(name) {
+  active = name; editor.setModel(models[name]); $('editorLabel').textContent = name + '.abap';
+  localStorage.setItem('abap_ide_active', name); renderFiles(); editor.focus();
+}
+function addFile() {
+  let name = (prompt('Dateiname (ohne .abap):') || '').trim().toLowerCase().replace(/[^a-z0-9_]/g,'');
+  if (!name || files[name] !== undefined) return;
+  files[name] = ''; models[name] = monaco.editor.createModel('', 'abap'); saveFiles(); switchFile(name); scheduleCheck();
+}
+function deleteFile(name) {
+  if (name === ENTRY) return;
+  delete files[name]; models[name].dispose(); delete models[name];
+  if (active === name) switchFile(ENTRY);
+  saveFiles(); renderFiles(); scheduleCheck();
+}
+function loadFiles() {
+  try { const f = JSON.parse(localStorage.getItem('abap_ide_files')); if (f && f.main !== undefined) { active = localStorage.getItem('abap_ide_active') || 'main'; if (files[active]===undefined && f[active]===undefined) active='main'; return f; } } catch {}
+  return { ...SEED };
+}
+function saveFiles() { localStorage.setItem('abap_ide_files', JSON.stringify(files)); }
+
+// ---------- Run / format / tabs ----------
+function setTab(t) {
+  currentTab = t;
+  $('tabResult').classList.toggle('active', t==='result');
+  $('tabWat').classList.toggle('active', t==='wat');
+  $('output').style.display = t==='result' ? 'block':'none';
+  $('wat').style.display = t==='wat' ? 'block':'none';
+  $('outLabel').textContent = t==='result' ? 'Ausgabe' : 'Erzeugte WebAssembly (WAT)';
+  if (t==='wat') refreshWat();
+}
+function refreshWat() {
+  const { merged } = expandWithMap();
+  const r = callExport('abap_compile_wat', merged);
+  $('wat').textContent = dec.decode(r.bytes);
+}
+async function run() {
+  if (!compiler) return;
+  const out = $('output'); out.classList.remove('error');
+  const t0 = performance.now();
+  const { merged } = expandWithMap();
+  const c = callExport('abap_compile', merged);
+  if (!c.ok) { out.classList.add('error'); out.textContent = dec.decode(c.bytes); $('statTiming').textContent=''; $('statSize').textContent=''; setTab('result'); return; }
+  const tC = performance.now();
+  const res = await runSandboxed(c.bytes, 3000);
+  const tR = performance.now();
+  if (res.timedOut) { out.classList.add('error'); out.textContent='⏱ Abgebrochen nach 3 s — mögliche Endlosschleife.'; }
+  else if (!res.ok) { out.classList.add('error'); out.textContent='✖ Laufzeitfehler:\n'+res.error; }
+  else out.textContent = res.out.length ? res.out.join('\n') : '(keine WRITE-Ausgabe)';
+  $('statTiming').textContent = `Kompiliert ${(tC-t0).toFixed(1)} ms · ausgeführt ${(tR-tC).toFixed(1)} ms`;
+  $('statSize').textContent = c.bytes.length + ' Bytes wasm';
+  setTab('result');
+  if (currentTab==='wat') refreshWat();
+}
+function doFormat() { editor.getAction('editor.action.formatDocument').run(); }
+
+$('runBtn').onclick = run;
+$('fmtBtn').onclick = doFormat;
+$('addFile').onclick = addFile;
+$('tabResult').onclick = () => setTab('result');
+$('tabWat').onclick = () => setTab('wat');
+</script>
+</body>
+</html>

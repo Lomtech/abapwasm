@@ -1,0 +1,34 @@
+{
+  "name": "abap-web-lsp",
+  "displayName": "ABAP (abap_web)",
+  "description": "Sprachunterstützung (Diagnostik, Hover, Completion, Format) für den abap_web ABAP-Subset",
+  "version": "0.1.0",
+  "publisher": "abap-web",
+  "repository": "https://example.invalid/abap_web",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:abap"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "abap",
+        "extensions": [".abap"],
+        "aliases": ["ABAP", "abap"]
+      }
+    ],
+    "configuration": {
+      "title": "ABAP (abap_web)",
+      "properties": {
+        "abap.serverPath": {
+          "type": "string",
+          "default": "/Users/lom-ali/Developer/abap_web/target/release/abap-lsp",
+          "description": "Voller Pfad zum abap-lsp Language-Server-Binary."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.0"
+  }
+}

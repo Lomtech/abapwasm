@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ABAP → Wasm — Milestone 1</title>
+  <style>
+    body { font-family: ui-monospace, monospace; max-width: 720px; margin: 40px auto; padding: 0 16px; }
+    h1 { font-size: 1.1rem; }
+    pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
+    #out { background: #0b1020; color: #b6f0c0; padding: 12px; border-radius: 6px; min-height: 2rem; white-space: pre-wrap; }
+    .muted { color: #777; }
+  </style>
+</head>
+<body>
+  <h1>ABAP → WebAssembly (Meilenstein 1)</h1>
+  <p class="muted">Lädt <code>main.wasm</code> und ruft die exportierte Funktion <code>main</code> auf.
+  Jedes <code>WRITE</code> ruft die importierte Host-Funktion <code>write</code> auf.</p>
+
+  <p>WRITE-Ausgabe:</p>
+  <div id="out"></div>
+
+  <script type="module">
+    const out = document.getElementById('out');
+
+    // The host environment ABAP's WRITE talks to. In a real system this
+    // would format by type; for milestone 1 we print integers line by line.
+    const imports = {
+      env: {
+        write: (value) => {
+          out.textContent += value + "\n";
+        }
+      }
+    };
+
+    try {
+      const resp = await fetch('main.wasm');
+      if (!resp.ok) throw new Error('main.wasm not found — assemble it first (see README)');
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, imports);
+      instance.exports.main();
+    } catch (e) {
+      out.textContent = 'Fehler: ' + e.message;
+    }
+  </script>
+</body>
+</html>

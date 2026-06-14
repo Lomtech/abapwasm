@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ABAP Web-App Builder</title>
+<style>
+  :root { --bg:#0b1020; --panel:#121a30; --panel2:#0e1528; --ink:#e8edf7; --muted:#8b97b4;
+    --accent:#DBFF49; --accent-ink:#1a2200; --ok:#b6f0c0; --err:#ff8d8d; --border:#243154; }
+  * { box-sizing:border-box; } html,body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--ink); font:13px/1.5 ui-monospace,Menlo,Consolas,monospace; display:flex; flex-direction:column; }
+  header { padding:10px 16px; border-bottom:1px solid var(--border); display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
+  header h1 { font-size:14px; margin:0; } header .sub { color:var(--muted); font-size:11px; } header a { color:var(--muted); font-size:11px; }
+  header .badge { margin-left:auto; color:var(--muted); font-size:11px; }
+  .toolbar { padding:8px 16px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  button { font:inherit; cursor:pointer; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--ink); padding:6px 11px; }
+  button:hover { border-color:var(--accent); } button.run { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); font-weight:700; }
+  .chips { display:flex; gap:6px; } .chips button { font-size:12px; color:var(--muted); padding:5px 10px; }
+  .spacer { flex:1; }
+  main { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--border); min-height:0; }
+  .pane { background:var(--panel2); display:flex; flex-direction:column; min-height:0; }
+  .pane .label { padding:7px 12px; color:var(--muted); font-size:10px; letter-spacing:.08em; text-transform:uppercase; border-bottom:1px solid var(--border); }
+  textarea { flex:1; resize:none; border:0; outline:none; padding:14px; background:transparent; color:var(--ink); font:inherit; tab-size:2; }
+  .right { display:flex; flex-direction:column; min-height:0; }
+  #app { flex:2; padding:18px; overflow:auto; background:#fff; color:#111; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  #app button { font:inherit; padding:6px 12px; margin:2px; cursor:pointer; }
+  #app input { font:inherit; padding:6px 8px; }
+  #console { flex:1; margin:0; padding:10px 14px; overflow:auto; white-space:pre-wrap; color:var(--ok); border-top:1px solid var(--border); min-height:80px; }
+  #console.err { color:var(--err); }
+  .status { padding:5px 16px; border-top:1px solid var(--border); color:var(--muted); font-size:11px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>ABAP Web-App Builder</h1>
+    <span class="sub">Interaktive Browser-Apps in ABAP-Syntax — DOM, Buttons, Eingaben, persistente Instanz.</span>
+    <a href="ide.html">↗ IDE</a> <a href="index.html">↗ Playground</a>
+    <span class="badge" id="badge">lädt…</span>
+  </header>
+  <div class="toolbar">
+    <button class="run" id="runBtn" title="⌘/Ctrl+Enter">▶ App starten</button>
+    <div class="chips" id="examples"></div>
+    <span class="spacer"></span>
+  </div>
+  <main>
+    <section class="pane">
+      <div class="label">ABAP-Quelltext</div>
+      <textarea id="src" spellcheck="false"></textarea>
+    </section>
+    <section class="pane right">
+      <div class="label">Live-Vorschau</div>
+      <div id="app">Noch nicht gestartet.</div>
+      <div class="label">Konsole (WRITE)</div>
+      <pre id="console"></pre>
+    </section>
+  </main>
+  <div class="status" id="status">—</div>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const appRoot = $('app');
+
+const EXAMPLES = {
+  'Zähler': `set_html( 'app', '<button id="b">+1</button> &nbsp; Zähler: <b id="c">0</b>' ).
+on_click( 'b', 'hoch' ).
+
+FORM hoch.
+  DATA n TYPE i.
+  n = to_int( get_text( 'c' ) ).
+  n = n + 1.
+  set_text( 'c', to_str( n ) ).
+ENDFORM.`,
+  'Begrüßung': `set_html( 'app', '<input id="nm" placeholder="Dein Name"> <button id="go">Hallo sagen</button><h2 id="out"></h2>' ).
+on_click( 'go', 'gruss' ).
+
+FORM gruss.
+  DATA nm TYPE string.
+  nm = get_value( 'nm' ).
+  set_text( 'out', 'Hallo, ' && to_upper( nm ) && '!' ).
+ENDFORM.`,
+  'Rechner': `set_html( 'app', '<input id="a" value="6"> + <input id="b" value="7"> <button id="go">=</button> <b id="r"></b>' ).
+on_click( 'go', 'rechne' ).
+
+FORM rechne.
+  DATA x TYPE i.
+  DATA y TYPE i.
+  x = to_int( get_value( 'a' ) ).
+  y = to_int( get_value( 'b' ) ).
+  set_text( 'r', to_str( x + y ) ).
+ENDFORM.`,
+};
+
+// ---- compiler (wasm) ----
+let compiler = null;
+async function loadCompiler() {
+  const bytes = await (await fetch('abapc.wasm')).arrayBuffer();
+  compiler = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+  $('badge').textContent = 'Compiler bereit · ' + (bytes.byteLength/1024|0) + ' KB';
+}
+function compile(source) {
+  const sb = enc.encode(source);
+  const p = compiler.abap_alloc(sb.length);
+  new Uint8Array(compiler.memory.buffer, p, sb.length).set(sb);
+  const r = compiler.abap_compile(p, sb.length);
+  const v = new DataView(compiler.memory.buffer);
+  const tag = v.getUint32(r, true), len = v.getUint32(r+4, true);
+  return { ok: tag === 0, bytes: new Uint8Array(compiler.memory.buffer, r+8, len).slice() };
+}
+
+// ---- the running app instance + host API ----
+let inst = null;
+function readStr(p, l) { return dec.decode(new Uint8Array(inst.exports.memory.buffer, p, l)); }
+function wasmString(s) {
+  const b = enc.encode(s);
+  const addr = inst.exports.__str_new(b.length);            // wasm writes the length prefix
+  new Uint8Array(inst.exports.memory.buffer, addr + 4, b.length).set(b); // buffer re-read after grow
+  return addr;
+}
+function elem(id) { return id === 'app' ? appRoot : appRoot.querySelector('[id="' + (window.CSS ? CSS.escape(id) : id) + '"]'); }
+function log(s, isErr) { const c = $('console'); c.classList.toggle('err', !!isErr); c.textContent += s + '\n'; c.scrollTop = c.scrollHeight; }
+
+function hostImports() {
+  return { env: {
+    write: (v) => log(String(v)),
+    write_str: (p, l) => log(readStr(p, l)),
+    set_html: (ip, il, hp, hl) => { const e = elem(readStr(ip, il)); if (e) e.innerHTML = readStr(hp, hl); },
+    set_text: (ip, il, tp, tl) => { const e = elem(readStr(ip, il)); if (e) e.textContent = readStr(tp, tl); },
+    get_value: (ip, il) => { const e = elem(readStr(ip, il)); return wasmString(e ? (e.value ?? '') : ''); },
+    get_text: (ip, il) => { const e = elem(readStr(ip, il)); return wasmString(e ? (e.textContent ?? '') : ''); },
+    on_click: (ip, il, hid) => { const e = elem(readStr(ip, il)); if (e) e.addEventListener('click', () => { try { inst.exports.__event(hid); } catch (err) { log('✖ Laufzeitfehler: ' + (err.message || err), true); } }); },
+    to_str: (i) => wasmString(String(i | 0)),
+    to_int: (p, l) => { const n = parseInt(readStr(p, l), 10); return Number.isFinite(n) ? n : 0; },
+  }};
+}
+
+async function start() {
+  if (!compiler) return;
+  $('console').textContent = ''; $('console').classList.remove('err');
+  appRoot.innerHTML = '';
+  const t0 = performance.now();
+  const c = compile($('src').value);
+  if (!c.ok) { appRoot.innerHTML = '<pre style="color:#b00;white-space:pre-wrap">' + dec.decode(c.bytes).replace(/[<&]/g, m => ({'<':'&lt;','&':'&amp;'}[m])) + '</pre>'; $('status').textContent = 'Compile-Fehler'; return; }
+  try {
+    const { instance } = await WebAssembly.instantiate(c.bytes, hostImports());
+    inst = instance;
+    instance.exports.main();             // setup: build UI + register handlers
+    $('status').textContent = `Gestartet · ${c.bytes.length} Bytes wasm · ${(performance.now()-t0).toFixed(1)} ms · Instanz lebt, Buttons feuern FORMs`;
+  } catch (err) {
+    log('✖ Start fehlgeschlagen: ' + (err.message || err), true);
+    $('status').textContent = 'Laufzeitfehler';
+  }
+}
+
+const exWrap = $('examples');
+Object.keys(EXAMPLES).forEach((name, i) => {
+  const b = document.createElement('button'); b.textContent = name;
+  b.onclick = () => { $('src').value = EXAMPLES[name]; start(); };
+  exWrap.appendChild(b);
+  if (i === 0) $('src').value = EXAMPLES[name];
+});
+$('runBtn').onclick = start;
+document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); start(); } });
+await loadCompiler();
+start(); // run the first example right away
+</script>
+</body>
+</html>

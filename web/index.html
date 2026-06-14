@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ABAP → WebAssembly · Browser Playground</title>
+<style>
+  :root {
+    --bg: #0b1020; --panel: #121a30; --panel2: #0e1528; --ink: #e8edf7;
+    --muted: #8b97b4; --accent: #DBFF49; --accent-ink: #1a2200;
+    --ok: #b6f0c0; --err: #ff8d8d; --border: #243154;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    display: flex; flex-direction: column;
+  }
+  header {
+    padding: 14px 20px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 700; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  header .badge {
+    margin-left: auto; color: var(--muted); font-size: 11px;
+  }
+  .toolbar {
+    padding: 10px 20px; display: flex; gap: 10px; align-items: center;
+    flex-wrap: wrap; border-bottom: 1px solid var(--border);
+  }
+  button {
+    font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--ink); padding: 7px 12px;
+  }
+  button:hover { border-color: var(--accent); }
+  button.run {
+    background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+    font-weight: 700;
+  }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chips button { padding: 5px 10px; font-size: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+  .tabs { display: flex; gap: 4px; }
+  .tabs button.active { border-color: var(--accent); color: var(--accent); }
+  main {
+    flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+    background: var(--border); min-height: 0;
+  }
+  .pane { background: var(--panel2); display: flex; flex-direction: column; min-height: 0; }
+  .pane .label {
+    padding: 8px 14px; color: var(--muted); font-size: 11px; letter-spacing: .08em;
+    text-transform: uppercase; border-bottom: 1px solid var(--border);
+  }
+  textarea {
+    flex: 1; resize: none; border: 0; outline: none; padding: 14px;
+    background: transparent; color: var(--ink); font: inherit; tab-size: 2;
+  }
+  #libBox { border-top: 1px solid var(--border); background: var(--panel); }
+  #libBox summary {
+    padding: 6px 14px; cursor: pointer; color: var(--muted); font-size: 11px;
+    letter-spacing: .04em; user-select: none;
+  }
+  #libBox[open] summary { border-bottom: 1px solid var(--border); }
+  #lib { flex: none; height: 150px; width: 100%; }
+  #output {
+    flex: 1; margin: 0; padding: 14px; overflow: auto; white-space: pre-wrap;
+    color: var(--ok); font: inherit;
+  }
+  #output.error { color: var(--err); }
+  #wat { display: none; }
+  .status {
+    padding: 6px 20px; border-top: 1px solid var(--border); color: var(--muted);
+    font-size: 11px; display: flex; gap: 16px;
+  }
+  .status .err { color: var(--err); }
+  #diag { max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #diag.ok { color: var(--ok); }
+  #diag.err { color: var(--err); }
+  @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <header>
+    <h1>ABAP&nbsp;→&nbsp;WebAssembly</h1>
+    <span class="sub">Browser-Playground — der Compiler selbst läuft als WASM. Kein Server, kein Build.</span>
+    <a href="ide.html" style="color:var(--accent);font-size:12px;text-decoration:none;">↗ Web IDE</a>
+    <a href="app.html" style="color:var(--accent);font-size:12px;text-decoration:none;">↗ App-Builder</a>
+    <span class="badge" id="badge">Compiler wird geladen…</span>
+  </header>
+
+  <div class="toolbar">
+    <button class="run" id="runBtn" title="⌘/Ctrl + Enter">▶ Ausführen</button>
+    <button id="fmtBtn" title="Quelltext formatieren">Format</button>
+    <div class="tabs">
+      <button id="tabResult" class="active">Ergebnis</button>
+      <button id="tabWat">WAT</button>
+    </div>
+    <span class="spacer"></span>
+    <div class="chips" id="examples"></div>
+  </div>
+
+  <main>
+    <section class="pane">
+      <div class="label">ABAP-Quelltext</div>
+      <textarea id="src" spellcheck="false"></textarea>
+      <details id="libBox">
+        <summary>INCLUDE-Bibliothek (Datei „lib")</summary>
+        <textarea id="lib" spellcheck="false" placeholder="FORM ... ENDFORM.  ·  TYPES BEGIN OF ... END OF ..."></textarea>
+      </details>
+    </section>
+    <section class="pane">
+      <div class="label" id="outLabel">WRITE-Ausgabe</div>
+      <pre id="output">Noch nicht ausgeführt.</pre>
+      <pre id="wat"></pre>
+    </section>
+  </main>
+
+  <div class="status">
+    <span id="diag" title="">—</span>
+    <span class="spacer" style="flex:1"></span>
+    <span id="statTiming">—</span>
+    <span id="statSize">—</span>
+    <span id="statMsg"></span>
+  </div>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+const EXAMPLES = {
+  'Schleife': `DATA lv_result TYPE i.
+DATA lv_factor TYPE i.
+
+lv_factor = 2 + 3 * 4.
+lv_result = 0.
+
+DO 5 TIMES.
+  lv_result = lv_result + sy-index.
+ENDDO.
+
+WRITE lv_result.
+WRITE lv_factor.`,
+  'Verzweigung': `DATA n TYPE i.
+DATA klasse TYPE i.
+n = 7.
+
+IF n < 5.
+  klasse = 1.
+ELSEIF n >= 5 AND n < 10.
+  klasse = 2.
+ELSE.
+  klasse = 3.
+ENDIF.
+
+WRITE klasse.`,
+  'Strings': `DATA name TYPE string.
+DATA gruss TYPE string.
+
+name = 'Lom'.
+gruss = 'Hallo, ' && name && '!'.
+
+WRITE gruss.`,
+  'Zugangscheck': `DATA passwort TYPE string.
+DATA meldung TYPE string.
+
+passwort = 'geheim'.
+
+IF passwort = 'geheim'.
+  meldung = 'Zugang gewaehrt'.
+ELSE.
+  meldung = 'Abgelehnt'.
+ENDIF.
+
+WRITE meldung.`,
+  'WHILE': `DATA n TYPE i.
+DATA summe TYPE i.
+
+n = 1.
+summe = 0.
+
+WHILE n <= 5.
+  summe = summe + n.
+  n = n + 1.
+ENDWHILE.
+
+WRITE summe.`,
+  'CASE': `DATA note TYPE i.
+DATA text TYPE string.
+
+note = 2.
+
+CASE note.
+  WHEN 1.
+    text = 'sehr gut'.
+  WHEN 2 OR 3.
+    text = 'gut'.
+  WHEN OTHERS.
+    text = 'unbekannt'.
+ENDCASE.
+
+WRITE text.`,
+  'Funktionen': `DATA ergebnis TYPE i.
+
+PERFORM addiere USING 7 5 CHANGING ergebnis.
+WRITE ergebnis.
+
+PERFORM fakultaet USING 5 CHANGING ergebnis.
+WRITE ergebnis.
+
+FORM addiere USING a TYPE i b TYPE i CHANGING r TYPE i.
+  r = a + b.
+ENDFORM.
+
+FORM fakultaet USING n TYPE i CHANGING r TYPE i.
+  IF n <= 1.
+    r = 1.
+  ELSE.
+    DATA tmp TYPE i.
+    PERFORM fakultaet USING n - 1 CHANGING tmp.
+    r = n * tmp.
+  ENDIF.
+ENDFORM.`,
+  'Tabellen': `DATA zahlen TYPE TABLE OF i.
+DATA wa TYPE i.
+DATA summe TYPE i.
+DATA anzahl TYPE i.
+
+DO 5 TIMES.
+  APPEND sy-index * sy-index TO zahlen.
+ENDDO.
+
+DESCRIBE TABLE zahlen LINES anzahl.
+WRITE anzahl.
+
+LOOP AT zahlen INTO wa.
+  WRITE sy-tabix.
+  WRITE wa.
+  summe = summe + wa.
+ENDLOOP.
+
+WRITE summe.`,
+  'Strukturen': `TYPES BEGIN OF ty_person.
+  name  TYPE string.
+  alter TYPE i.
+END OF ty_person.
+
+DATA person TYPE ty_person.
+DATA leute TYPE TABLE OF ty_person.
+
+person-name = 'Lom'.
+person-alter = 32.
+APPEND person TO leute.
+
+person-name = 'Max'.
+person-alter = 25.
+APPEND person TO leute.
+
+person-name = 'Sara'.
+person-alter = 41.
+APPEND person TO leute.
+
+DATA summe TYPE i.
+LOOP AT leute INTO person.
+  WRITE person-name.
+  WRITE person-alter.
+  summe = summe + person-alter.
+ENDLOOP.
+
+WRITE summe.`,
+  'Exceptions': `DATA eingabe TYPE i.
+DATA meldung TYPE string.
+
+eingabe = 150.
+meldung = 'ok'.
+
+TRY.
+    PERFORM pruefe USING eingabe.
+  CATCH cx_fehler.
+    meldung = 'Fehler: Eingabe zu gross'.
+ENDTRY.
+
+WRITE meldung.
+
+FORM pruefe USING wert TYPE i.
+  IF wert > 120.
+    RAISE.
+  ENDIF.
+ENDFORM.`,
+  'Text-Funktionen': `DATA name TYPE string.
+DATA laenge TYPE i.
+
+name = 'webassembly'.
+laenge = strlen( name ).
+
+WRITE to_upper( name ).
+WRITE laenge.
+WRITE substring( name, 0, 3 ).
+WRITE abs( 3 - 10 ).`,
+  'Module (INCLUDE)': {
+    main: `INCLUDE lib.
+
+DATA x TYPE i.
+PERFORM addiere USING 7 5 CHANGING x.
+WRITE x.
+PERFORM quadrat USING x CHANGING x.
+WRITE x.`,
+    lib: `FORM addiere USING a TYPE i b TYPE i CHANGING r TYPE i.
+  r = a + b.
+ENDFORM.
+
+FORM quadrat USING n TYPE i CHANGING r TYPE i.
+  r = n * n.
+ENDFORM.`,
+  },
+  'Alles zusammen': `DATA i TYPE i.
+DATA summe TYPE i.
+DATA text TYPE string.
+
+summe = 0.
+text = 'Treffer:'.
+
+DO 6 TIMES.
+  i = sy-index.
+  IF i = 2 OR i = 4 OR i = 6.
+    summe = summe + i.
+    text = text && ' ' && 'x'.
+  ENDIF.
+ENDDO.
+
+WRITE text.
+WRITE summe.`,
+};
+
+// ---- Load the compiler (itself a wasm module, zero imports) ----
+let compiler = null;
+async function loadCompiler() {
+  const resp = await fetch('abapc.wasm');
+  const bytes = await resp.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  compiler = instance.exports;
+  $('badge').textContent = 'Compiler bereit · ' + (bytes.byteLength / 1024 | 0) + ' KB wasm';
+}
+
+// Expand `INCLUDE <name>.` directives (on their own line) using the library
+// pane, which is the include named "lib". Mirrors the compiler's preprocessor.
+function expandIncludes(src) {
+  const libs = { lib: $('lib').value };
+  return src.split('\n').map((line) => {
+    const m = line.trim().match(/^INCLUDE\s+(\w+)\s*\.\s*$/i);
+    if (m) {
+      const name = m[1].toLowerCase();
+      if (libs[name] !== undefined) return libs[name];
+    }
+    return line;
+  }).join('\n');
+}
+
+// Call an export that takes (ptr,len) and returns a [tag,len,payload] block.
+// Returns { ok: bool, bytes: Uint8Array }. Memory views are re-read after every
+// call because the compiler may grow its memory (detaching old buffers).
+function callCompiler(fnName, source) {
+  const srcBytes = enc.encode(source);
+  const srcPtr = compiler.abap_alloc(srcBytes.length);
+  new Uint8Array(compiler.memory.buffer, srcPtr, srcBytes.length).set(srcBytes);
+  const resPtr = compiler[fnName](srcPtr, srcBytes.length);
+  const view = new DataView(compiler.memory.buffer);
+  const tag = view.getUint32(resPtr, true);
+  const len = view.getUint32(resPtr + 4, true);
+  const bytes = new Uint8Array(compiler.memory.buffer, resPtr + 8, len).slice();
+  return { ok: tag === 0, bytes };
+}
+
+// The compiled program runs in a Web Worker so an infinite loop (now possible
+// with WHILE) can be killed via a timeout instead of freezing the page. The
+// worker instantiates the program wasm, provides the WRITE host imports, and
+// posts back the captured output.
+const WORKER_SRC = `
+self.onmessage = async (e) => {
+  const out = [];
+  let inst;
+  const dec = new TextDecoder();
+  const imports = { env: {
+    write: (v) => out.push(String(v)),
+    write_str: (p, l) => { const u = new Uint8Array(inst.exports.memory.buffer, p, l); out.push(dec.decode(u)); }
+  }};
+  try {
+    const { instance } = await WebAssembly.instantiate(e.data.bytes, imports);
+    inst = instance;
+    instance.exports.main();
+    self.postMessage({ ok: true, out });
+  } catch (err) {
+    var msg = (typeof WebAssembly.Exception !== 'undefined' && err instanceof WebAssembly.Exception)
+      ? 'Unbehandelte ABAP-Ausnahme (RAISE ohne passendes TRY/CATCH)'
+      : String((err && err.message) || err);
+    self.postMessage({ ok: false, error: msg });
+  }
+};
+`;
+const workerUrl = URL.createObjectURL(new Blob([WORKER_SRC], { type: 'application/javascript' }));
+
+// Run a compiled program in a worker, terminating it after timeoutMs.
+// Resolves to { ok, out } | { ok: false, error } | { timedOut: true }.
+function runProgramSandboxed(programBytes, timeoutMs) {
+  return new Promise((resolve) => {
+    const worker = new Worker(workerUrl);
+    const timer = setTimeout(() => {
+      worker.terminate();
+      resolve({ timedOut: true });
+    }, timeoutMs);
+    worker.onmessage = (e) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve(e.data);
+    };
+    worker.onerror = (e) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve({ ok: false, error: e.message || 'worker error' });
+    };
+    worker.postMessage({ bytes: programBytes });
+  });
+}
+
+let currentTab = 'result';
+function setTab(tab) {
+  currentTab = tab;
+  $('tabResult').classList.toggle('active', tab === 'result');
+  $('tabWat').classList.toggle('active', tab === 'wat');
+  $('output').style.display = tab === 'result' ? 'block' : 'none';
+  $('wat').style.display = tab === 'wat' ? 'block' : 'none';
+  $('outLabel').textContent = tab === 'result' ? 'WRITE-Ausgabe' : 'Erzeugte WebAssembly (WAT)';
+  if (tab === 'wat') refreshWat();
+}
+
+function refreshWat() {
+  if (!compiler) return;
+  const r = callCompiler('abap_compile_wat', expandIncludes($('src').value));
+  $('wat').textContent = dec.decode(r.bytes);
+  $('wat').classList.toggle('error', !r.ok);
+}
+
+async function run() {
+  if (!compiler) return;
+  const t0 = performance.now();
+  const out = $('output');
+  out.classList.remove('error');
+  $('statMsg').textContent = '';
+
+  const c = callCompiler('abap_compile', expandIncludes($('src').value));
+  if (!c.ok) {
+    out.classList.add('error');
+    out.textContent = dec.decode(c.bytes); // already a rendered caret diagnostic
+    $('statTiming').textContent = 'Kompiliert in ' + (performance.now() - t0).toFixed(1) + ' ms';
+    $('statSize').textContent = '—';
+    if (currentTab === 'wat') refreshWat();
+    return;
+  }
+
+  const tCompiled = performance.now();
+  $('statMsg').textContent = 'läuft…';
+  const res = await runProgramSandboxed(c.bytes, 3000);
+  const tRun = performance.now();
+  $('statMsg').textContent = '';
+
+  if (res.timedOut) {
+    out.classList.add('error');
+    out.textContent = '⏱ Abgebrochen nach 3 s — mögliche Endlosschleife.';
+  } else if (!res.ok) {
+    out.classList.add('error');
+    out.textContent = '✖ Laufzeitfehler:\n' + res.error;
+  } else {
+    out.textContent = res.out.length ? res.out.join('\n') : '(keine WRITE-Ausgabe)';
+  }
+  $('statTiming').textContent =
+    'Kompiliert ' + (tCompiled - t0).toFixed(1) + ' ms · ausgeführt ' + (tRun - tCompiled).toFixed(1) + ' ms';
+  $('statSize').textContent = c.bytes.length + ' Bytes wasm';
+  if (currentTab === 'wat') refreshWat();
+}
+
+// Live diagnostics: a debounced background check that never runs the program.
+let checkTimer;
+function scheduleCheck() {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(liveCheck, 350);
+}
+function liveCheck() {
+  if (!compiler) return;
+  const r = callCompiler('abap_check', expandIncludes($('src').value));
+  const el = $('diag');
+  if (r.ok) {
+    el.textContent = '✓ keine Fehler';
+    el.className = 'ok';
+    el.title = '';
+    return;
+  }
+  const text = dec.decode(r.bytes);
+  el.className = 'err';
+  el.title = text;
+  // The payload may start with "N Fehler:" (recovered multi-error) or be a
+  // single caret block. Summarise the first error and count the rest.
+  const lines = text.split('\n');
+  const ei = lines.findIndex((l) => l.startsWith('error:'));
+  const msg = (ei >= 0 ? lines[ei] : lines[0] || '').replace(/^error:\s*/, '');
+  const loc = (ei >= 0 ? lines[ei + 1] || '' : '').replace(/^\s*-->\s*/, '').trim();
+  const m = text.match(/^(\d+) Fehler:/);
+  let summary = '✖ ' + (loc ? loc + ' — ' : '') + msg;
+  if (m && +m[1] > 1) summary += ` (+${+m[1] - 1} weitere)`;
+  el.textContent = summary;
+}
+
+// Format the main editor (INCLUDE directives are preserved, the library is not
+// inlined). A syntax error surfaces in the live-diagnostics bar.
+function doFormat() {
+  if (!compiler) return;
+  const r = callCompiler('abap_format', $('src').value);
+  if (r.ok) $('src').value = dec.decode(r.bytes);
+  liveCheck();
+}
+
+// ---- wire up UI ----
+function loadExample(ex) {
+  if (typeof ex === 'object') {
+    $('src').value = ex.main;
+    $('lib').value = ex.lib || '';
+    $('libBox').open = true;
+  } else {
+    $('src').value = ex;
+    $('lib').value = '';
+    $('libBox').open = false;
+  }
+}
+const exWrap = $('examples');
+Object.keys(EXAMPLES).forEach((name, i) => {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.onclick = () => { loadExample(EXAMPLES[name]); scheduleCheck(); if (currentTab === 'wat') refreshWat(); };
+  exWrap.appendChild(b);
+  if (i === 0) loadExample(EXAMPLES[name]);
+});
+
+$('runBtn').onclick = run;
+$('fmtBtn').onclick = doFormat;
+$('tabResult').onclick = () => setTab('result');
+$('tabWat').onclick = () => setTab('wat');
+$('src').addEventListener('input', scheduleCheck);
+$('lib').addEventListener('input', scheduleCheck);
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run(); }
+});
+
+await loadCompiler();
+$('statSize').textContent = 'bereit';
+liveCheck();
+</script>
+</body>
+</html>
