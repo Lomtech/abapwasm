@@ -39,6 +39,7 @@
   </header>
   <div class="toolbar">
     <button class="run" id="runBtn" title="⌘/Ctrl+Enter">▶ App starten</button>
+    <button id="exportBtn" title="Eigenständige HTML-Datei herunterladen">↓ Als .html exportieren</button>
     <div class="chips" id="examples"></div>
     <span class="spacer"></span>
   </div>
@@ -152,6 +153,67 @@ async function start() {
   }
 }
 
+// ---- Export: bundle the compiled app + a tiny runtime into one .html ----
+// The closing script tag is split so it does not terminate THIS inline script.
+const STANDALONE = `<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ABAP App</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; color: #111; }
+  #app { padding: 22px; min-height: 60vh; }
+  #app button { font: inherit; padding: 6px 12px; margin: 2px; cursor: pointer; }
+  #app input { font: inherit; padding: 6px 8px; }
+  #__log { margin: 0; padding: 8px 22px; border-top: 1px solid #ddd; color: #475; background: #f7f8fa;
+           font: 12px ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; min-height: 1.4em; }
+</style></head><body>
+<div id="app"></div>
+<pre id="__log"></pre>
+<script type="module">
+const B64 = "__WASM_B64__";
+const enc = new TextEncoder(), dec = new TextDecoder();
+const appRoot = document.getElementById('app');
+let inst;
+const readStr = (p, l) => dec.decode(new Uint8Array(inst.exports.memory.buffer, p, l));
+const wasmString = (s) => { const b = enc.encode(s); const a = inst.exports.__str_new(b.length); new Uint8Array(inst.exports.memory.buffer, a + 4, b.length).set(b); return a; };
+const elem = (id) => id === 'app' ? appRoot : appRoot.querySelector('[id="' + (window.CSS ? CSS.escape(id) : id) + '"]');
+const log = (s) => { const c = document.getElementById('__log'); c.textContent += s + '\\n'; };
+const imports = { env: {
+  write: (v) => log(String(v)),
+  write_str: (p, l) => log(readStr(p, l)),
+  set_html: (ip, il, hp, hl) => { const e = elem(readStr(ip, il)); if (e) e.innerHTML = readStr(hp, hl); },
+  set_text: (ip, il, tp, tl) => { const e = elem(readStr(ip, il)); if (e) e.textContent = readStr(tp, tl); },
+  get_value: (ip, il) => { const e = elem(readStr(ip, il)); return wasmString(e ? (e.value ?? '') : ''); },
+  get_text: (ip, il) => { const e = elem(readStr(ip, il)); return wasmString(e ? (e.textContent ?? '') : ''); },
+  on_click: (ip, il, hid) => { const e = elem(readStr(ip, il)); if (e) e.addEventListener('click', () => inst.exports.__event(hid)); },
+  to_str: (i) => wasmString(String(i | 0)),
+  to_int: (p, l) => { const n = parseInt(readStr(p, l), 10); return Number.isFinite(n) ? n : 0; },
+}};
+const bytes = Uint8Array.from(atob(B64), (c) => c.charCodeAt(0));
+const { instance } = await WebAssembly.instantiate(bytes, imports);
+inst = instance; instance.exports.main();
+<\/script></body></html>`;
+
+function toB64(bytes) {
+  let bin = ''; const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  return btoa(bin);
+}
+function download(name, content) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: 'text/html' }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function exportHtml() {
+  if (!compiler) return;
+  const c = compile($('src').value);
+  if (!c.ok) { appRoot.innerHTML = '<pre style="color:#b00;white-space:pre-wrap">' + dec.decode(c.bytes).replace(/[<&]/g, m => ({'<':'&lt;','&':'&amp;'}[m])) + '</pre>'; $('status').textContent = 'Export abgebrochen — Compile-Fehler'; return; }
+  const html = STANDALONE.replace('__WASM_B64__', toB64(c.bytes));
+  window.__exportedHtml = html; // exposed for testing/debugging
+  download('abap-app.html', html);
+  $('status').textContent = 'Exportiert: abap-app.html (' + (html.length / 1024 | 0) + ' KB, eigenständig — kein Server nötig)';
+}
+
 const exWrap = $('examples');
 Object.keys(EXAMPLES).forEach((name, i) => {
   const b = document.createElement('button'); b.textContent = name;
@@ -160,6 +222,7 @@ Object.keys(EXAMPLES).forEach((name, i) => {
   if (i === 0) $('src').value = EXAMPLES[name];
 });
 $('runBtn').onclick = start;
+$('exportBtn').onclick = exportHtml;
 document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); start(); } });
 await loadCompiler();
 start(); // run the first example right away

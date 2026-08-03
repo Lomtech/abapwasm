@@ -191,6 +191,11 @@ emittiert dafür Host-Imports + die Exports `__event` und `__str_new`; der Runne
 Das ist **nicht** „enterprise" (kein Backend/DB/Auth/Scale — dafür gibt es SAP
 BTP/RAP/Fiori), aber echte clientseitige Web-Apps in ABAP-Syntax mit Live-Vorschau.
 
+**Export:** Der Button „↓ Als .html exportieren" bündelt die kompilierte App-WASM
+(base64-inline) plus eine schlanke Laufzeit in **eine eigenständige HTML-Datei** (~3 KB).
+Kein Server, kein Compiler, kein `fetch` — per Doppelklick öffnen, mailen oder auf
+GitHub Pages / Netlify hosten.
+
 ## Werkzeuge
 
 - **Formatter** — `abapc <datei> --fmt` druckt kanonisch formatierten Quelltext
